@@ -8,6 +8,7 @@ import {
   type MenuApi,
   type MenuChangeDetails,
   type MenuOpenChangeReason,
+  restoreFocusAfterSubmenuHide,
   type UIKeyboardEvent,
 } from '@videojs/core/dom';
 import type { PropertyDeclarationMap, PropertyValues } from '@videojs/element';
@@ -273,11 +274,17 @@ export class MenuContentElement extends UIElement {
 
     this.#optionState = resolveMenuOptionState(this.#optionStates.values());
 
-    if ((this.#optionState?.disabled || this.#optionState?.hidden) && this.open && this.#parentMenu) {
-      this.close('imperative-action');
-    }
+    const hidesSubmenu =
+      Boolean(this.#optionState?.disabled || this.#optionState?.hidden) && this.open && this.#parentMenu !== null;
+
+    if (hidesSubmenu) this.close('imperative-action');
 
     this.#syncOptionState(this.#findTrigger());
+
+    // The trigger may itself have been withdrawn above, so recover focus into the parent page before it lands on the
+    // document body and the deferred blur check closes the whole menu.
+    if (hidesSubmenu && this.#menu) restoreFocusAfterSubmenuHide(this.#menu);
+
     this.#optionParent?.setOptionState(this.#optionSource, this.#optionState);
   };
 

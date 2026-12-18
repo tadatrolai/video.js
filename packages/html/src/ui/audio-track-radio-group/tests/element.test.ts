@@ -1,13 +1,17 @@
 import type { AnyPlayerStore } from '@videojs/core/dom';
 import { registerI18n, resetI18nRegistry } from '@videojs/core/i18n';
-import { ContextProvider } from '@videojs/element/context';
+import type { PropertyValues } from '@videojs/element';
+import { ContextConsumer, ContextProvider } from '@videojs/element/context';
 import type { MediaAudioTrackState } from '@videojs/media';
-import { createStore } from '@videojs/store';
+import { createStore, flush } from '@videojs/store';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import { MediaI18nProviderElement } from '../../../i18n/provider-element';
 import { playerContext } from '../../../player/context';
+import { MenuContentElement } from '../../menu/content';
+import { menuContext } from '../../menu/context';
 import { MenuElement } from '../../menu/element';
+import { MenuItemElement } from '../../menu/item';
 import { MenuItemIndicatorElement } from '../../menu/item-indicator';
 import { MenuRadioGroupElement } from '../../menu/radio-group';
 import { MenuRadioItemElement } from '../../menu/radio-item';
@@ -88,7 +92,44 @@ class TestPlayerProviderElement extends UIElement {
   }
 }
 
+/** Publishes a visible option state so the root page keeps a second option source, like real settings menus. */
+class TestOptionPublisherElement extends UIElement {
+  readonly #optionSource = Symbol('captions-option');
+  readonly #menu = new ContextConsumer(this, {
+    context: menuContext,
+    subscribe: true,
+    callback: () => this.#publish(),
+  });
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.#publish();
+  }
+
+  override disconnectedCallback(): void {
+    this.#menu.value?.setOptionState(this.#optionSource, null);
+    super.disconnectedCallback();
+  }
+
+  protected override update(changed: PropertyValues): void {
+    super.update(changed);
+
+    this.#publish();
+  }
+
+  #publish(): void {
+    this.#menu.value?.setOptionState(this.#optionSource, {
+      value: 'Off',
+      disabled: false,
+      hidden: false,
+      availability: 'available',
+    });
+  }
+}
+
 defineElement(MenuElement.tagName, MenuElement);
+defineElement(MenuContentElement.tagName, MenuContentElement);
+defineElement(MenuItemElement.tagName, MenuItemElement);
 defineElement(MenuRadioGroupElement.tagName, MenuRadioGroupElement);
 defineElement(MenuRadioItemElement.tagName, MenuRadioItemElement);
 defineElement(MenuItemIndicatorElement.tagName, MenuItemIndicatorElement);
@@ -215,5 +256,85 @@ describe('AudioTrackRadioGroupElement', () => {
     item.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
 
     expect(selectAudioTrack).toHaveBeenCalledWith('1');
+  });
+
+  it('keeps focus in the menu when the track list shrinks while the submenu is open', async () => {
+    let update: (patch: Record<string, unknown>) => void = () => {};
+    const store = createStore<unknown>()<MediaAudioTrackState>({
+      name: 'audioTrack',
+      state: ({ set }) => {
+        update = set;
+        return {
+          audioTrackList: [
+            { id: '0', kind: 'main', label: 'English', language: 'en', enabled: true },
+            { id: '1', kind: 'alternative', label: 'Spanish', language: 'es', enabled: false },
+          ],
+          selectAudioTrack: vi.fn(),
+        };
+      },
+    }) as unknown as AnyPlayerStore;
+
+    const provider = document.createElement('test-audio-track-player') as TestPlayerProviderElement;
+    const menu = createElement(MenuElement) as MenuElement;
+    const content = document.createElement(MenuContentElement.tagName) as MenuContentElement;
+    const captions = document.createElement(MenuItemElement.tagName) as MenuItemElement;
+    const trigger = document.createElement(MenuItemElement.tagName) as MenuItemElement;
+    const submenu = document.createElement(MenuContentElement.tagName) as MenuContentElement;
+    const group = document.createElement(AudioTrackRadioGroupElement.tagName) as AudioTrackRadioGroupElement;
+    const captionsPublisher = createElement(TestOptionPublisherElement);
+
+    menu.id = 'settings-menu-shrink';
+    content.id = 'root-content-shrink';
+    submenu.id = 'audio-content-shrink';
+    trigger.commandfor = 'audio-content-shrink';
+    captions.textContent = 'Captions';
+    trigger.textContent = 'Audio';
+
+    submenu.append(group);
+    content.append(captions, captionsPublisher, trigger, submenu);
+    menu.append(content);
+    provider.setStore(store);
+    provider.append(menu);
+    document.body.append(provider);
+
+    await Promise.all([menu.updateComplete, content.updateComplete, submenu.updateComplete, group.updateComplete]);
+
+    menu.open = true;
+    await menu.updateComplete;
+
+    trigger.click();
+    await waitForAssertion(() => expect(submenu.open).toBe(true));
+
+    const english = [...submenu.querySelectorAll<MenuRadioItemElement>(MenuRadioItemElement.tagName)].find(
+      (candidate) => candidate.value === '0'
+    )!;
+
+    // Opening the submenu highlights and focuses the checked track.
+    await waitForAssertion(() => {
+      expect(english.hasAttribute('data-highlighted')).toBe(true);
+      expect(document.activeElement).toBe(english);
+    });
+
+    // The audio list drops below two tracks while the submenu page is open.
+    update({ audioTrackList: [{ id: '0', kind: 'main', label: 'English', language: 'en', enabled: true }] });
+    flush();
+
+    await waitForAssertion(() => {
+      expect(submenu.open).toBe(false);
+      expect(submenu.hidden).toBe(true);
+      // The Audio entry is withdrawn from the settings menu.
+      expect(trigger.hidden).toBe(true);
+    });
+
+    // Let the close transition and the deferred blur check settle.
+    await nextFrame();
+    await nextFrame();
+    await nextFrame();
+
+    // Focus must sit on a visible root item — never the hidden trigger or the document body — and the settings menu
+    // must stay open.
+    expect(menu.open).toBe(true);
+    expect(captions.hasAttribute('data-highlighted')).toBe(true);
+    expect(document.activeElement).toBe(captions);
   });
 });

@@ -6,6 +6,7 @@ import {
   createTransition,
   type MenuChangeDetails,
   type PositioningBoundary,
+  restoreFocusAfterSubmenuHide,
   selectControls,
 } from '@videojs/core/dom';
 import { useSnapshot } from '@videojs/store/react';
@@ -142,7 +143,11 @@ export function MenuRoot({
     if (!optionState?.disabled && !optionState?.hidden) return;
 
     menu.close('imperative-action');
-  }, [menu, optionState?.disabled, optionState?.hidden]);
+
+    // The auto-close can withdraw the trigger itself, so recover focus into the parent page before it lands on the
+    // document body and the deferred blur check closes the whole settings menu.
+    if (isSubmenu) restoreFocusAfterSubmenuHide(menu);
+  }, [isSubmenu, menu, optionState?.disabled, optionState?.hidden]);
 
   useLayoutEffect(() => {
     if (!setParentOptionState) return undefined;

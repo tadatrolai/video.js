@@ -102,9 +102,13 @@ export class RadioOptionsController<Option extends RadioOption> implements React
 
       // Removing the focused item fires a `focusout` with no destination, which closes an open menu. Its replacement
       // registers with the menu, and becomes focusable, on its first update, so the old items stay until focus can move.
-      const replacement = isUndefined(focusedValue)
+      // A hidden group can never hold focus and its menu page closes instead, so refocusing a replacement there would
+      // only fight the menu's own focus recovery.
+      const replacement = state.hidden
         ? undefined
-        : (items.find((item) => item.value === focusedValue) ?? items.find((item) => item.value === state.value));
+        : isUndefined(focusedValue)
+          ? undefined
+          : (items.find((item) => item.value === focusedValue) ?? items.find((item) => item.value === state.value));
 
       if (replacement) {
         void replacement.updateComplete.then(() => {

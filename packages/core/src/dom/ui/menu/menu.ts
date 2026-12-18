@@ -124,6 +124,64 @@ export function completeMenuItemSelection(menu: MenuApi): void {
   menu.close();
 }
 
+/**
+ * Move focus back into the parent page after a submenu hid itself without a focus target.
+ *
+ * When a submenu auto-closes (e.g. its option group became hidden) the close reason does not qualify for
+ * `restoreFocus`, so the browser can drop focus on the document body or leave it on a now-hidden element. Prefers the
+ * submenu trigger when it is still visible; otherwise highlights the parent page's initial item.
+ */
+export function restoreFocusAfterSubmenuHide(submenu: MenuApi): void {
+  const parentMenu = parents.get(submenu);
+  if (!parentMenu) return;
+
+  const recover = (): void => {
+    const input = submenu.input.current;
+    // Reopened before the close committed — the page is live again.
+    if (input.active && input.status !== 'ending') return;
+
+    const doc = submenu.contentElement?.ownerDocument ?? parentMenu.contentElement?.ownerDocument;
+    if (!doc) return;
+
+    const active = getDeepActiveElement(doc);
+    const content = submenu.contentElement;
+    const displaced =
+      !(active instanceof Element) ||
+      active === doc.body ||
+      (active instanceof HTMLElement && (active.hidden || !active.isConnected)) ||
+      (content !== null && containsComposed(content, active));
+    // Focus moved somewhere deliberate — leave it alone.
+    if (!displaced) return;
+
+    const trigger = submenu.triggerElement;
+
+    if (trigger && trigger.isConnected && !trigger.hidden) {
+      trigger.focus({ preventScroll: true });
+      return;
+    }
+
+    parentMenu.highlightInitialItem({ preventScroll: true });
+  };
+
+  const input = submenu.input.current;
+
+  // Only the close request happened at this point — the popup keeps treating the page as active until the close
+  // commits, and its sync would clear the parent's recovered highlight. Wait for that commit.
+  if (input.active && input.status !== 'ending') {
+    const unsubscribe = submenu.input.subscribe(() => {
+      const state = submenu.input.current;
+      if (state.active && state.status !== 'ending' && state.status !== 'starting') return;
+
+      unsubscribe();
+      recover();
+    });
+
+    return;
+  }
+
+  recover();
+}
+
 /** @internal */
 export function createMenu(options: MenuOptions): MenuApi {
   // Items are stored in DOM order. Framework/component lifecycle ordering is
@@ -482,7 +540,26 @@ export function createMenu(options: MenuOptions): MenuApi {
 
       if (index !== -1) items.splice(index, 1);
 
-      if (highlightedItem === element) clearHighlight();
+      if (highlightedItem === element) {
+        clearHighlight();
+
+        // Removing the highlighted item (e.g. an option that disappeared) can leave focus on the document body while
+        // the menu stays open. Recover onto the initial item so keyboard navigation keeps working.
+        const input = popover.input.current;
+
+        if (input.active && input.status !== 'ending') {
+          const doc = element.ownerDocument;
+          const active = getDeepActiveElement(doc);
+
+          if (
+            !(active instanceof Element) ||
+            active === doc.body ||
+            (active instanceof HTMLElement && (active.hidden || !active.isConnected))
+          ) {
+            highlightInitialItem({ preventScroll: true });
+          }
+        }
+      }
     };
   }
 
